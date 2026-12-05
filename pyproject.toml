@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "oapkscan"
+version = "2.1"
+description = "OApkscan: APK/IPA/AAB static analysis engine (permissions, secrets, malware, obfuscation, certs, entropy). Part of the OwlSec Toolkit."
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "GPL-3.0" }
+authors = [{ name = "khaled.s.haddad" }]
+
+[project.urls]
+Homepage = "https://owlsec.org"
+
+[project.scripts]
+OApkscan = "oapkscan.cli:main"
+
+[tool.setuptools]
+packages = ["oapkscan"]
