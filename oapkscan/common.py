@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # ╔══════════════════════════════════════════════════════════════════════════╗
-# ║          OAPKSCAN  —  APK / IPA Static Analysis Engine  v2.0            ║
+# ║          OAPKSCAN  —  APK / IPA Static Analysis Engine  v1.0            ║
 # ║   Permissions · Secrets · Malware · Obfuscation · Certs · Entropy       ║
 # ║   Intents · Deep Links · Network Config · C2 · Stalkerware · Trojans    ║
 # ╠══════════════════════════════════════════════════════════════════════════╣
 # ║  Author   : khaled.s.haddad                                              ║
 # ║  Website  : owlsec.org                                                   ║
-# ║  Version  : 2.0  (Professional Edition)                                  ║
+# ║  Version  : 1.0  (Professional Edition)                                  ║
 # ║  Platform : Linux / macOS / Windows  ·  Python 3.8+                     ║
 # ╚══════════════════════════════════════════════════════════════════════════╝
 
@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 
 # ── Version & metadata ─────────────────────────────────────────────────────
-__version__   = "2.1"
+__version__   = "1.0"
 
 
 __author__    = "khaled.s.haddad"

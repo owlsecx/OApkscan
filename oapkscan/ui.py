@@ -82,7 +82,7 @@ def show_help():
 
     print()
     print(c("╔" + "═" * W + "╗", C.CYAN))
-    hdr = "             OAPKSCAN v2.0 — Help & Usage"
+    hdr = "             OAPKSCAN v1.0 — Help & Usage"
     print(c("║", C.CYAN) + c(hdr.center(W), C.BOLD + C.WHITE) + c("║", C.CYAN))
     _sep()
 
