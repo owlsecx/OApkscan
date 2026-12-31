@@ -1,124 +1,100 @@
-from .common import *  # noqa: F401,F403
+"""An app file: a ZIP archive that is not trusted."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import zipfile
+import zlib
+from pathlib import Path
+from typing import Dict, List
 
 
+class NotAnApp(ValueError):
+    """The file cannot be judged; the text says why."""
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-#   APP FILE HANDLER
-# ═══════════════════════════════════════════════════════════════════════════
 
 class AppFile:
-    def __init__(self, path: str):
-        self.path       = path
-        self.name       = Path(path).name
-        self.size       = os.path.getsize(path)
-        self.ext        = Path(path).suffix.lower()
-        self.is_apk     = self.ext in (".apk", ".xapk", ".aab")
-        self.is_ipa     = self.ext == ".ipa"
-        self._zip       : Optional[zipfile.ZipFile] = None
-        self._namelist  : List[str] = []
-        self._hashes    : Dict[str, str] = {}
+    MAX_MEMBERS = 100_000
+    MAX_MEMBER_SIZE = 150 * 1024 * 1024
+    MAX_TOTAL = 1024 * 1024 * 1024              # read from one archive altogether
 
-    # Zip-bomb / Zip-slip limits
-    MAX_MEMBERS     = 50_000
-    MAX_MEMBER_SIZE = 80 * 1024 * 1024   # 80 MB per entry
-    MAX_TOTAL_UNCOMP = 512 * 1024 * 1024  # 512 MB uncompressed total
-    MAX_RATIO       = 100                # compression ratio ceiling
-
-    def _safe_namelist(self, zf: zipfile.ZipFile) -> List[str]:
-        """Filter ZipSlip paths and reject zip-bomb archives."""
-        names: List[str] = []
-        total_uncomp = 0
-        infos = zf.infolist()
+    def __init__(self, path: str) -> None:
+        """Raises NotAnApp or OSError"""
+        self.path = path
+        self.name = Path(path).name
+        self.size = Path(path).stat().st_size
+        self.unread: List[str] = []             # "name: why"
+        self.tricks: List[str] = []             # what an ordinary build does not do
+        self._used = 0
+        self._cache: Dict[str, bytes] = {}
+        try:
+            self._zip = zipfile.ZipFile(path)
+        except (zipfile.BadZipFile, ValueError, NotImplementedError, EOFError) as e:
+            raise NotAnApp(f"no readable ZIP archive: {e}") from e
+        infos = self._zip.infolist()
         if len(infos) > self.MAX_MEMBERS:
-            raise ValueError(f"Too many archive members ({len(infos)} > {self.MAX_MEMBERS})")
+            self.close()
+            raise NotAnApp(f"{len(infos):,} files in it, more than {self.MAX_MEMBERS:,}")
+        self._info: Dict[str, zipfile.ZipInfo] = {}
+        locked = double = 0
         for info in infos:
-            name = info.filename
-            # ZipSlip: reject absolute / parent traversal
-            if name.startswith("/") or name.startswith("\\") or ".." in Path(name).parts:
-                _log.warning("Skipping ZipSlip path: %s", name)
-                continue
-            if info.file_size > self.MAX_MEMBER_SIZE:
-                _log.warning("Skipping oversized member %s (%s bytes)", name, info.file_size)
-                continue
-            if info.compress_size > 0 and (info.file_size / max(info.compress_size, 1)) > self.MAX_RATIO:
-                _log.warning("Skipping high-ratio member (possible zip-bomb): %s", name)
-                continue
-            total_uncomp += info.file_size
-            if total_uncomp > self.MAX_TOTAL_UNCOMP:
-                raise ValueError("Archive uncompressed size exceeds safety limit")
-            names.append(name)
-        return names
+            double += info.filename in self._info
+            if info.flag_bits & 1:              # Android does not care about this mark, unpackers do
+                info.flag_bits &= ~1
+                locked += 1
+            self._info[info.filename] = info
+        if locked:
+            self.tricks.append(f"{locked} file(s) are marked as encrypted, which only confuses other programs than Android")
+        if double:
+            self.tricks.append(f"{double} name(s) occur more than once")
 
-    def open(self) -> bool:
-        try:
-            self._zip      = zipfile.ZipFile(self.path, "r")
-            self._namelist = self._safe_namelist(self._zip)
-            return True
-        except (zipfile.BadZipFile, Exception) as e:
-            _log.warning("Cannot open ZIP: %s — %s", self.path, e)
-            return False
+    def close(self) -> None:
+        self._zip.close()
 
-    def close(self):
-        if self._zip:
-            try: self._zip.close()
-            except: pass
-            self._zip = None
-
-    def namelist(self) -> List[str]:
-        return self._namelist
-
-    def read(self, name: str, maxsize: int = 0) -> bytes:
-        if not self._zip: return b""
-        # Enforce ZipSlip deny even if caller passes a raw name
-        if name.startswith("/") or ".." in Path(name).parts:
-            _log.warning("Blocked ZipSlip read: %s", name)
-            return b""
-        if name not in self._namelist:
-            return b""
-        try:
-            info = self._zip.getinfo(name)
-            limit = maxsize if maxsize else self.MAX_MEMBER_SIZE
-            if info.file_size > limit:
-                # Stream only the allowed prefix
-                with self._zip.open(name) as zf:
-                    return zf.read(limit)
-            data = self._zip.read(name)
-            return data[:limit] if maxsize else data
-        except Exception as e:
-            _log.debug("read(%s): %s", name, e)
-            return b""
-
-    def read_text(self, name: str, encoding: str = "utf-8") -> str:
-        raw = self.read(name)
-        return raw.decode(encoding, errors="ignore") if raw else ""
-
-    def find(self, pattern: str) -> List[str]:
-        return [n for n in self._namelist if re.search(pattern, n, re.I)]
-
-    def hash(self, algo: str = "sha256") -> str:
-        if algo in self._hashes:
-            return self._hashes[algo]
-        h = hashlib.new(algo)
-        try:
-            with open(self.path, "rb") as f:
-                for chunk in iter(lambda: f.read(65536), b""):
-                    h.update(chunk)
-            self._hashes[algo] = h.hexdigest()
-        except Exception:
-            self._hashes[algo] = ""
-        return self._hashes[algo]
-
-    @property
-    def sha256(self) -> str: return self.hash("sha256")
-    @property
-    def sha1(self)   -> str: return self.hash("sha1")
-    @property
-    def md5(self)    -> str: return self.hash("md5")
-
-    def __enter__(self):
-        self.open()
+    def __enter__(self) -> "AppFile":
         return self
 
-    def __exit__(self, *_):
+    def __exit__(self, *_exc) -> None:
         self.close()
+
+    def namelist(self) -> List[str]:
+        return list(self._info)
+
+    def find(self, pattern: str) -> List[str]:
+        rx = re.compile(pattern, re.I)
+        return [n for n in self._info if rx.search(n)]
+
+    def size_of(self, name: str) -> int:
+        return self._info[name].file_size
+
+    def read(self, name: str) -> bytes:
+        """Empty, and noted, if it cannot be read"""
+        info = self._info.get(name)
+        if info is None or info.is_dir():
+            return b""
+        if name in self._cache:
+            return self._cache[name]
+        limit = min(self.MAX_MEMBER_SIZE, self.MAX_TOTAL - self._used)
+        try:
+            with self._zip.open(info) as f:
+                data = f.read(limit + 1)
+        except (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError, OSError, EOFError, ValueError) as e:
+            self.unread.append(f"{name}: {e}")
+            return b""
+        if len(data) > limit:
+            self.unread.append(f"{name}: larger than the limit, only the first {limit:,} bytes were looked at")
+            data = data[:limit]
+        self._used += len(data)
+        if len(data) < 4 * 1024 * 1024:
+            self._cache[name] = data
+        return data
+
+
+def file_hashes(path: str) -> Dict[str, str]:
+    sums = {n: hashlib.new(n) for n in ("sha256", "sha1", "md5")}
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            for h in sums.values():
+                h.update(chunk)
+    return {n: h.hexdigest() for n, h in sums.items()}

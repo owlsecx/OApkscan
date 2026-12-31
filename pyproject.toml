@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "oapkscan"
-version = "1.0"
-description = "OApkscan: APK/IPA/AAB static analysis engine (permissions, secrets, malware, obfuscation, certs, entropy). Part of the OwlSec Toolkit."
+version = "2.0.0"
+description = "OApkscan: APK/IPA/AAB static analysis engine (permissions, secrets, malware names, packers, signatures). Part of the OwlSec Toolkit."
 readme = "README.md"
 requires-python = ">=3.8"
 license = { text = "GPL-3.0-only" }

@@ -1,195 +1,74 @@
-from .common import *  # noqa: F401,F403
-from .ui import C, c, print_header, section
-from .util import _truncate
+"""Over several results: numbers, differences, signatures and permissions."""
+
+from __future__ import annotations
+
+from collections import Counter
+from typing import Any, Dict, List
+
+from .risk import SEV_COLORS, THRESHOLDS, VERDICT_COLORS
+from .ui import C, c, line, print_header, section
 
 
+def _bar(value: int, total: int) -> str:
+    n = round(20 * value / total) if total else 0
+    return "█" * n + "░" * (20 - n)
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-#   SESSION STATISTICS
-# ═══════════════════════════════════════════════════════════════════════════
-
-def print_statistics(results: list):
+def print_statistics(results: List[Dict[str, Any]]) -> None:
     if not results:
-        print(c("\n  [!] No results in session yet.", C.YELLOW)); return
-
-    print_header("Session Statistics Dashboard")
-    total   = len(results)
-    malicious  = sum(1 for r in results if r.get("risk_score", 0) >= 80)
-    high_risk  = sum(1 for r in results if 60 <= r.get("risk_score", 0) < 80)
-    suspicious = sum(1 for r in results if 35 <= r.get("risk_score", 0) < 60)
-    clean      = sum(1 for r in results if r.get("risk_score", 0) < 35)
-    avg_score  = sum(r.get("risk_score", 0) for r in results) / total
-
+        print(c("\n  [!] No results in session yet.", C.YELLOW))
+        return
+    print_header("Session statistics")
     section("Overview")
-    def _stat(label, value, total=total, clr=C.WHITE):
-        bar_w = int((value / total) * 20) if total else 0
-        bar   = "█" * bar_w + "░" * (20 - bar_w)
-        pct   = f"{value/total*100:.0f}%" if total else "0%"
-        print(f"  {c('│', C.YELLOW)}  {c(label, C.CYAN):<16} "
-              f"{c(bar, clr)}  {c(str(value), C.BOLD + C.WHITE):<4} "
-              f"{c(f'({pct})', C.DIM)}")
-
-    _stat("Malicious",  malicious,  clr=C.RED + C.BOLD)
-    _stat("High Risk",  high_risk,  clr=C.RED)
-    _stat("Suspicious", suspicious, clr=C.YELLOW)
-    _stat("Clean/Low",  clean,      clr=C.GREEN)
-    print(f"\n  {c('│', C.YELLOW)}  {c('Average Score :', C.CYAN)} "
-          f"{c(f'{avg_score:.1f}/100', C.BOLD + C.WHITE)}")
-
-    # Most common findings
-    finding_counts: Counter = Counter()
-    for r in results:
-        for fn in r.get("findings", []):
-            if fn["points"] > 0:
-                finding_counts[fn["label"]] += 1
-
-    section("Top 10 Most Common Findings")
-    for label, cnt in finding_counts.most_common(10):
-        bar_w = int(cnt / total * 20) if total else 0
-        bar   = "█" * bar_w + "░" * (20 - bar_w)
-        print(f"  {c('│', C.YELLOW)}  {c(bar, C.CYAN)}  "
-              f"{c(str(cnt), C.BOLD + C.WHITE):<4} "
-              f"{c(_truncate(label, 50), C.WHITE)}")
-
-    # Permission frequency
-    perm_counts: Counter = Counter()
-    for r in results:
-        for p in r.get("dangerous_perms", []):
-            short = p["permission"].replace("android.permission.", "")
-            perm_counts[short] += 1
-
-    if perm_counts:
-        section("Top 8 Dangerous Permissions")
-        for perm, cnt in perm_counts.most_common(8):
-            print(f"  {c('│', C.YELLOW)}  {c(perm, C.WHITE):<48} "
-                  f"{c(str(cnt), C.CYAN)} app(s)")
+    judged = [r for r in results if r["risk_score"] is not None]
+    for verdict in [v for _, v in THRESHOLDS] + ["NOT JUDGED"]:
+        n = sum(r["verdict"] == verdict for r in results)
+        line(f"{c(verdict.ljust(12), C.CYAN)} {c(_bar(n, len(results)), VERDICT_COLORS[verdict])}  {n}")
+    if judged:
+        line(f"{c('Average'.ljust(12), C.CYAN)} {sum(r['risk_score'] for r in judged) / len(judged):.1f}/100")
+    for title, counts in (("Most common findings", Counter(x for r in results for x in {f["label"] for f in r["findings"] if f["points"]})),
+                          ("Dangerous permissions", Counter(p["permission"].rsplit(".", 1)[-1] for r in results for p in r.get("dangerous_perms", [])))):
+        if counts:
+            section(title)
+            for name, n in counts.most_common(10):
+                line(f"{c(_bar(n, len(results)), C.CYAN)} {str(n).rjust(4)}  {name}")
 
 
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#   COMPARE MODE  (diff two scan results)
-# ═══════════════════════════════════════════════════════════════════════════
-
-def compare_results(r1: dict, r2: dict):
-    print_header(f"Comparison: {r1.get('file','?')}  vs  {r2.get('file','?')}")
-
-    s1 = r1.get("risk_score", 0)
-    s2 = r2.get("risk_score", 0)
-    diff = s2 - s1
-    diff_str = (f"+{diff}" if diff > 0 else str(diff)) if diff != 0 else "="
-    diff_clr = C.RED if diff > 0 else C.GREEN if diff < 0 else C.WHITE
-
-    print(f"\n  {c('Risk Score', C.CYAN)}:  "
-          f"{c(str(s1), C.WHITE)}  →  {c(str(s2), C.WHITE)}  "
-          f"({c(diff_str, diff_clr)})")
-    print(f"  {c('Verdict', C.CYAN)}:    "
-          f"{c(r1.get('verdict','?'), C.WHITE)}  →  "
-          f"{c(r2.get('verdict','?'), C.WHITE)}")
-
-    # Permissions diff
-    p1 = set(r1.get("permissions", []))
-    p2 = set(r2.get("permissions", []))
-    added   = p2 - p1
-    removed = p1 - p2
-    if added or removed:
-        section("Permissions Diff")
-        for p in sorted(added):
-            short = p.replace("android.permission.", "")
-            print(f"  {c('│', C.YELLOW)}  {c('[+]', C.RED)}  {c(short, C.WHITE)}")
-        for p in sorted(removed):
-            short = p.replace("android.permission.", "")
-            print(f"  {c('│', C.YELLOW)}  {c('[-]', C.GREEN)}  {c(short, C.DIM)}")
-
-    # Findings diff
-    f1 = {fn["label"] for fn in r1.get("findings", []) if fn["points"] > 0}
-    f2 = {fn["label"] for fn in r2.get("findings", []) if fn["points"] > 0}
-    new_f = f2 - f1
-    rem_f = f1 - f2
-    if new_f or rem_f:
-        section("New / Resolved Findings")
-        for lbl in sorted(new_f):
-            print(f"  {c('│', C.YELLOW)}  {c('[NEW]', C.RED)}  {c(lbl, C.WHITE)}")
-        for lbl in sorted(rem_f):
-            print(f"  {c('│', C.YELLOW)}  {c('[FIX]', C.GREEN)}  {c(lbl, C.DIM)}")
-
-
-
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#   NEW: Signing Certificate Fingerprints + Permission Heatmap
-# ═══════════════════════════════════════════════════════════════════════════
-
-def extract_cert_fingerprints(app: "AppFile") -> List[Dict[str, str]]:
-    """Extract SHA1/SHA256 fingerprints from META-INF certs (DER/PEM)."""
-    certs = []
-    for name in app.namelist():
-        low = name.lower()
-        if not (low.startswith("meta-inf/") and (low.endswith(".rsa") or low.endswith(".dsa")
-                or low.endswith(".ec") or low.endswith(".pem") or low.endswith(".cer"))):
+def compare_results(a: Dict[str, Any], b: Dict[str, Any]) -> None:
+    print_header(f"{a['file']}  →  {b['file']}")
+    line(f"Score: {a['risk_score']} → {b['risk_score']}   Verdict: {a['verdict']} → {b['verdict']}")
+    label = lambda f: f["label"] + (f" ({f['detail']})" if f["rule"] in ("secret", "ip-address", "dynamic-host", "onion-host") else "")
+    differ = False
+    for title, old, new in (("Permissions", set(a.get("permissions", [])), set(b.get("permissions", []))),
+                            ("Findings", {label(f) for f in a["findings"]}, {label(f) for f in b["findings"]}),
+                            ("Addresses", set(a["embedded_urls"]), set(b["embedded_urls"])),
+                            ("Signed by", {a.get("certificate", {}).get("sha256", "")} - {""}, {b.get("certificate", {}).get("sha256", "")} - {""})):
+        if old == new:
             continue
-        data = app.read(name, maxsize=1_000_000)
-        if not data:
-            continue
-        entry = {"file": name, "size": str(len(data)),
-                 "sha1": hashlib.sha1(data).hexdigest(),
-                 "sha256": hashlib.sha256(data).hexdigest()}
-        # Detect PEM vs DER
-        if data.startswith(b"-----BEGIN"):
-            entry["format"] = "PEM"
-        else:
-            entry["format"] = "DER/PKCS7"
-        certs.append(entry)
-    return certs
+        differ = True
+        section(title)
+        for x in sorted(new - old):
+            line(c("[+] ", C.RED) + x)
+        for x in sorted(old - new):
+            line(c("[-] ", C.GREEN) + x)
+    if not differ:
+        line("No difference in permissions, findings, addresses and certificate.")
 
 
-
-
-def build_permission_heatmap(permissions: List[str]) -> Dict[str, Any]:
-    """Group dangerous permissions into risk buckets for reporting."""
-    buckets = {"critical": [], "high": [], "medium": [], "low": [], "other": []}
-    for perm in permissions:
-        info = DANGEROUS_PERMISSIONS.get(perm)
-        if info:
-            sev, desc = info
-            buckets.setdefault(sev, []).append({"permission": perm, "desc": desc})
-        else:
-            buckets["other"].append({"permission": perm, "desc": ""})
-    return {
-        "counts": {k: len(v) for k, v in buckets.items()},
-        "buckets": buckets,
-        "stalkerware_combo": (
-            any("RECORD_AUDIO" in p for p in permissions)
-            and any("ACCESS_FINE_LOCATION" in p or "ACCESS_BACKGROUND_LOCATION" in p for p in permissions)
-            and any("READ_SMS" in p or "READ_CONTACTS" in p for p in permissions)
-        ),
-    }
-
-
-
-
-def detect_signing_scheme(app: "AppFile") -> Dict[str, bool]:
-    """Detect APK Signature Scheme v1/v2/v3 presence from archive layout."""
-    names = {n.lower() for n in app.namelist()}
-    v1 = any(n.startswith("meta-inf/") and (n.endswith(".rsa") or n.endswith(".dsa")
-              or n.endswith(".ec")) for n in names)
-    # v2/v3 live in APK Signing Block before central directory — probe EOCD
-    v2 = v3 = False
-    try:
-        with open(app.path, "rb") as f:
-            f.seek(0, 2)
-            size = f.tell()
-            f.seek(max(0, size - 65557))
-            tail = f.read()
-        # Look for APK Sig Block magic: "APK Sig Block 42"
-        magic = b"APK Sig Block 42"
-        if magic in tail:
-            v2 = True
-            # v3 ID = 0x1b93ad61, v2 ID = 0x7109871a — best-effort scan
-            if b"\x1b\x93\xad\x61" in tail or b"\x61\xad\x93\x1b" in tail:
-                v3 = True
-    except Exception:
-        pass
-    return {"v1_jar": v1, "v2_apk": v2, "v3_apk": v3}
+def print_signing(r: Dict[str, Any]) -> None:
+    section("Signature schemes")
+    signing = r.get("signing") or {"schemes": {}, "certificates": []}
+    for name, there in signing["schemes"].items():
+        line(f"{c(name.ljust(8), C.CYAN)} {c('yes' if there else 'no', C.GREEN if there else C.DIM)}")
+    section("Certificates")
+    for cert in signing["certificates"]:
+        line(c(cert["subject"], C.WHITE) + c(f"  ({', '.join(cert['from'])})", C.DIM))
+        for key in ("issuer", "serial", "valid_from", "valid_to", "sig_algo", "sha1", "sha256"):
+            line(f"   {c(key.ljust(11), C.CYAN)} {cert[key]}")
+    if not signing["certificates"]:
+        line(c("none that can be read", C.DIM))
+    section("Permission heatmap")
+    counts = Counter(p["severity"] for p in r.get("dangerous_perms", []))
+    for sev in ("critical", "high", "medium", "low"):
+        line(f"{c(sev.ljust(9), SEV_COLORS[sev])} {str(counts[sev]).rjust(3)}  {c('█' * counts[sev], SEV_COLORS[sev])}")
+    line(f"{'other'.ljust(9)} {str(len(r.get('permissions', [])) - sum(p['permission'] in r.get('permissions', []) for p in r.get('dangerous_perms', []))).rjust(3)}")
